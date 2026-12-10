@@ -45,7 +45,24 @@ defmodule FactorialHR do
   @user_agent "factorial_hr/0.3.0"
   @bulk_delete_selector_keys ~w(ids employee_ids start_at end_at)
   @bulk_delete_id_list_keys ~w(ids employee_ids)
-  @shift_filter_id_keys ~w(employee_ids[] location_ids[])
+  @id_filter_keys ~w(ids[] without_ids[] employee_ids[] location_ids[])
+
+  # Optional fields of a shift body, as `{field, kind}`, by endpoint
+  # (2026-10-01 reference). `:id` fields are sent as strings.
+  @create_shift_fields [name: :value, notes: :value, location_id: :id, work_area_id: :id]
+  @bulk_create_shift_fields @create_shift_fields ++
+                              [
+                                extra_hours: :value,
+                                state: :value,
+                                creation_mode: :value,
+                                default_shift_id: :id,
+                                template_week_id: :id,
+                                unassigned_shift_id: :id,
+                                leave_id: :id,
+                                author_id: :id
+                              ]
+  @planned_break_id_keys ~w(id break_configuration_id default_shift_id shift_id
+                            day_configuration_id shift_configuration_id)
   @shift_missing_reasons %{
     employee_id: :employee_id_missing,
     start_at: :start_at_missing,
@@ -151,10 +168,10 @@ defmodule FactorialHR do
   @doc """
   Lists Factorial shift-management shifts.
 
-  Recognized convenience params include `:employee_ids`, `:location_ids`,
-  `:start_at`, `:end_at`, `:only_published`, `:only_states` and
-  `:split_overnight_shifts`. Employee and location IDs are sent as strings.
-  Other params are passed through unchanged.
+  Recognized convenience params include `:ids`, `:without_ids`,
+  `:employee_ids`, `:location_ids`, `:start_at`, `:end_at`, `:only_published`,
+  `:only_states` and `:split_overnight_shifts`. IDs are sent as strings. Other
+  params are passed through unchanged.
 
       FactorialHR.list_shifts(
         [
@@ -174,6 +191,10 @@ defmodule FactorialHR do
 
   @doc """
   Lists Factorial attendance shifts for a date range.
+
+  `:ids` and `:employee_ids` are sent as repeated string parameters; other
+  params (`workable`, `half_day`, `updated_at`, ...) are passed through
+  unchanged.
   """
   @spec list_attendance_shifts(
           Date.t() | String.t(),
@@ -186,6 +207,9 @@ defmodule FactorialHR do
     params =
       params
       |> normalize_params()
+      |> rename_repeated_param(:ids, "ids[]")
+      |> rename_repeated_param(:employee_ids, "employee_ids[]")
+      |> Enum.map(&stringify_filter_id/1)
       |> put_param("start_on", format_date(start_on))
       |> put_param("end_on", format_date(end_on))
 
@@ -231,7 +255,7 @@ defmodule FactorialHR do
   @spec create_shift(map(), client_opts()) :: {:ok, map()} | {:error, Error.t()}
   def create_shift(params, opts \\ []) when is_map(params) do
     with {:ok, config} <- Config.new(opts),
-         {:ok, body} <- build_shift_body(params, config) do
+         {:ok, body} <- build_shift_body(params, config, @create_shift_fields) do
       case request(:post, "/shift_management/shifts", body, [], config) do
         {:ok, %{status: status, body: body}} when status in [200, 201] ->
           {:ok, body}
@@ -247,12 +271,28 @@ defmodule FactorialHR do
 
   @doc """
   Creates several shifts in Factorial shift management.
+
+  Pass a list of shifts, or a map with `:shifts` and `:planned_breaks` to add
+  planned breaks to the shifts created. Besides the fields of `create_shift/2`,
+  each shift may carry `extra_hours`, `state` (`"draft"`, `"published"`,
+  `"backup"`), `creation_mode` (`"manual"`, `"automatic"`), `default_shift_id`,
+  `template_week_id`, `unassigned_shift_id`, `leave_id` and `author_id`.
+  Factorial defaults `state` to `"draft"` and `creation_mode` to `"manual"`.
   """
-  @spec bulk_create_shifts([map()], client_opts()) :: {:ok, list(map())} | {:error, Error.t()}
-  def bulk_create_shifts(shifts, opts \\ []) when is_list(shifts) do
+  @spec bulk_create_shifts([map()] | map(), client_opts()) ::
+          {:ok, list(map())} | {:error, Error.t()}
+  def bulk_create_shifts(shifts_or_request, opts \\ [])
+
+  def bulk_create_shifts(shifts, opts) when is_list(shifts),
+    do: bulk_create_shifts(%{shifts: shifts}, opts)
+
+  def bulk_create_shifts(request, opts) when is_map(request) do
+    shifts = param_value(request, :shifts) || []
+
     with {:ok, config} <- Config.new(opts),
-         {:ok, bodies} <- build_shift_bodies(shifts, config) do
-      body = %{"shifts" => bodies}
+         {:ok, bodies} <- build_shift_bodies(shifts, config),
+         {:ok, planned_breaks} <- build_planned_breaks(param_value(request, :planned_breaks)) do
+      body = maybe_put(%{"shifts" => bodies}, "planned_breaks", planned_breaks)
 
       case request(:post, "/shift_management/shifts/bulk_create", body, [], config) do
         {:ok, %{status: status, body: body}} when status in [200, 201] ->
@@ -287,7 +327,9 @@ defmodule FactorialHR do
   Bulk-deletes shifts.
 
   Pass a list of IDs or a map/keyword list matching Factorial's bulk delete
-  filters. `author_id` is read from params first, then from client config.
+  filters (`ids`, `employee_ids`, `start_at`, `end_at`, and
+  `destroy_backup_shifts: true` to delete backup shifts too, which Factorial
+  keeps by default). `author_id` is read from params first, then from client config.
   `ids`, `employee_ids` and `author_id` are sent as strings. Empty or invalid ID
   lists are rejected before making an API request.
   """
@@ -530,6 +572,10 @@ defmodule FactorialHR do
   defp normalize_shift_management_params(params) do
     params
     |> normalize_params()
+    |> rename_repeated_param(:ids, "ids[]")
+    |> rename_repeated_param("ids", "ids[]")
+    |> rename_repeated_param(:without_ids, "without_ids[]")
+    |> rename_repeated_param("without_ids", "without_ids[]")
     |> rename_repeated_param(:employee_ids, "employee_ids[]")
     |> rename_repeated_param("employee_ids", "employee_ids[]")
     |> rename_repeated_param(:location_ids, "location_ids[]")
@@ -543,7 +589,7 @@ defmodule FactorialHR do
     |> Enum.map(&stringify_filter_id/1)
   end
 
-  defp stringify_filter_id({key, value} = param) when key in @shift_filter_id_keys do
+  defp stringify_filter_id({key, value} = param) when key in @id_filter_keys do
     case ID.normalize(value) do
       id when is_binary(id) -> {key, id}
       _missing_or_invalid -> param
@@ -603,7 +649,7 @@ defmodule FactorialHR do
   defp build_shift_bodies(shifts, config) do
     shifts
     |> Enum.reduce_while({:ok, []}, fn shift, {:ok, acc} ->
-      case build_shift_body(shift, config) do
+      case build_shift_body(shift, config, @bulk_create_shift_fields) do
         {:ok, body} -> {:cont, {:ok, [body | acc]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -614,32 +660,77 @@ defmodule FactorialHR do
     end
   end
 
-  defp build_shift_body(params, config) do
+  defp build_shift_body(params, config, optional_fields) do
     start_at = param_value(params, :start_at)
     end_at = param_value(params, :end_at)
 
     with {:ok, employee_id} <- request_id(param_value(params, :employee_id)),
          {:ok, company_id} <-
            params |> param_value(:company_id) |> value_or(config.company_id) |> request_id(),
-         {:ok, location_id} <- request_id(param_value(params, :location_id)),
-         {:ok, work_area_id} <- request_id(param_value(params, :work_area_id)),
          :ok <- validate_shift_field(:employee_id, employee_id),
          :ok <- validate_shift_field(:start_at, start_at),
          :ok <- validate_shift_field(:end_at, end_at),
          :ok <- validate_shift_field(:company_id, company_id) do
-      {:ok,
-       %{
-         "employee_id" => employee_id,
-         "start_at" => start_at,
-         "end_at" => end_at,
-         "company_id" => company_id
-       }
-       |> maybe_put("name", param_value(params, :name))
-       |> maybe_put("notes", param_value(params, :notes))
-       |> maybe_put("location_id", location_id)
-       |> maybe_put("work_area_id", work_area_id)}
+      %{
+        "employee_id" => employee_id,
+        "start_at" => start_at,
+        "end_at" => end_at,
+        "company_id" => company_id
+      }
+      |> put_optional_fields(params, optional_fields)
     end
   end
+
+  defp put_optional_fields(body, params, fields) do
+    Enum.reduce_while(fields, {:ok, body}, fn {field, kind}, {:ok, acc} ->
+      case optional_value(param_value(params, field), kind) do
+        {:ok, value} -> {:cont, {:ok, maybe_put(acc, Atom.to_string(field), value)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp optional_value(value, :id), do: request_id(value)
+  defp optional_value(value, :value), do: {:ok, value}
+
+  defp build_planned_breaks(nil), do: {:ok, nil}
+
+  defp build_planned_breaks(breaks) when is_list(breaks) do
+    breaks
+    |> Enum.reduce_while({:ok, []}, fn break, {:ok, acc} ->
+      case planned_break(break) do
+        {:ok, body} -> {:cont, {:ok, [body | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, bodies} -> {:ok, Enum.reverse(bodies)}
+      error -> error
+    end
+  end
+
+  defp build_planned_breaks(_breaks),
+    do: {:error, Error.new(:invalid_request, reason: :invalid_planned_breaks)}
+
+  defp planned_break(break) when is_map(break) do
+    body = stringify_keys(break)
+
+    Enum.reduce_while(@planned_break_id_keys, {:ok, body}, fn key, {:ok, acc} ->
+      case Map.fetch(acc, key) do
+        :error ->
+          {:cont, {:ok, acc}}
+
+        {:ok, value} ->
+          case request_id(value) do
+            {:ok, id} -> {:cont, {:ok, Map.put(acc, key, id)}}
+            error -> {:halt, error}
+          end
+      end
+    end)
+  end
+
+  defp planned_break(_break),
+    do: {:error, Error.new(:invalid_request, reason: :invalid_planned_breaks)}
 
   defp created_shifts(body) when is_list(body), do: {:ok, body}
   defp created_shifts(%{"shifts" => shifts}) when is_list(shifts), do: {:ok, shifts}
@@ -732,7 +823,10 @@ defmodule FactorialHR do
   end
 
   defp param_value(params, key) when is_map(params) do
-    Map.get(params, key) || Map.get(params, Atom.to_string(key))
+    case Map.fetch(params, key) do
+      {:ok, value} -> value
+      :error -> Map.get(params, Atom.to_string(key))
+    end
   end
 
   defp param_value(_params, _key), do: nil

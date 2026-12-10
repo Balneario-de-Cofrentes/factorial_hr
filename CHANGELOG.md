@@ -16,6 +16,15 @@ Breaking: Factorial identifiers are strings.
 - `create_shift/2` and `bulk_create_shifts/2` return `:invalid_ids` for an ID
   that is neither a string nor an integer.
 - `list_team_employee_ids/1` returns string IDs.
+- Covers the 2026-10-01 reference of the endpoints the client wraps:
+  `bulk_create_shifts/2` takes `extra_hours`, `state`, `creation_mode`,
+  `default_shift_id`, `template_week_id`, `unassigned_shift_id`, `leave_id` and
+  `author_id` per shift, and `planned_breaks` (pass
+  `%{shifts: ..., planned_breaks: ...}`); `list_shifts/2` takes `:ids` and
+  `:without_ids`; `list_attendance_shifts/4` takes `:ids` and `:employee_ids`;
+  `bulk_delete_shifts/2` documents `destroy_backup_shifts`.
+- `false` values in shift bodies (`extra_hours: false`) are sent instead of
+  dropped.
 - Adds `FactorialHR.ID` (`normalize/1`, `normalize_list/1`, `cast/1`) and
   `FactorialHR.Config.default_api_version/0`.
 - Removes the internal `FactorialHR.Config.parse_int/1`.

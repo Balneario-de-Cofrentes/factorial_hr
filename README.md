@@ -120,6 +120,10 @@ case FactorialHR.list_employees([], opts) do
 end
 ```
 
+`bulk_create_shifts/2` takes a list of shifts, or
+`%{shifts: shifts, planned_breaks: breaks}` to add planned breaks. Shift bodies
+carry only the fields each endpoint documents for API version `2026-10-01`.
+
 `bulk_delete_shifts/2` accepts either a non-empty list of shift IDs or a
 map/keyword list with supported Factorial bulk-delete selectors (`ids`,
 `employee_ids`, `start_at`, `end_at`). Empty ID lists, invalid IDs and

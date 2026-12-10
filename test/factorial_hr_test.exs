@@ -187,6 +187,37 @@ defmodule FactorialHRTest do
              FactorialHR.list_shifts([employee_ids: [@big_id], location_ids: [@big_id]], @opts)
   end
 
+  test "sends shift id filters as repeated string params" do
+    Req.Test.stub(__MODULE__, fn conn ->
+      query = URI.decode_www_form(conn.query_string)
+      assert query =~ "ids[]=1"
+      assert query =~ "without_ids[]=#{@big_id}"
+
+      Req.Test.json(conn, %{"data" => []})
+    end)
+
+    assert {:ok, []} = FactorialHR.list_shifts([ids: [1], without_ids: [@big_id]], @opts)
+  end
+
+  test "sends attendance shift id filters as repeated string params" do
+    Req.Test.stub(__MODULE__, fn conn ->
+      query = URI.decode_www_form(conn.query_string)
+      assert query =~ "employee_ids[]=42"
+      assert query =~ "ids[]=#{@big_id}"
+      assert query =~ "workable=true"
+
+      Req.Test.json(conn, %{"data" => []})
+    end)
+
+    assert {:ok, []} =
+             FactorialHR.list_attendance_shifts(
+               ~D[2026-06-01],
+               ~D[2026-06-30],
+               [employee_ids: [42], ids: [@big_id], workable: true],
+               @opts
+             )
+  end
+
   test "lists team employee ids as strings" do
     Req.Test.stub(__MODULE__, fn conn ->
       Req.Test.json(conn, %{
@@ -349,6 +380,101 @@ defmodule FactorialHRTest do
              )
   end
 
+  test "bulk creates shifts with the 2026-10-01 optional fields and planned breaks" do
+    opts = Keyword.put(@opts, :company_id, "12345")
+
+    Req.Test.stub(__MODULE__, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      decoded = Jason.decode!(body)
+
+      assert conn.request_path ==
+               "/api/2026-10-01/resources/shift_management/shifts/bulk_create"
+
+      assert [shift] = decoded["shifts"]
+
+      assert shift == %{
+               "employee_id" => @big_id,
+               "company_id" => "12345",
+               "start_at" => "2026-06-01T08:00:00Z",
+               "end_at" => "2026-06-01T16:00:00Z",
+               "location_id" => "7",
+               "extra_hours" => false,
+               "state" => "published",
+               "creation_mode" => "automatic",
+               "default_shift_id" => "3",
+               "template_week_id" => @big_id,
+               "author_id" => "456"
+             }
+
+      assert decoded["planned_breaks"] == [
+               %{"break_configuration_id" => @big_id, "shift_id" => "9", "duration" => 30}
+             ]
+
+      conn
+      |> Plug.Conn.put_status(200)
+      |> Req.Test.json([%{"id" => @big_id}])
+    end)
+
+    assert {:ok, [%{"id" => @big_id}]} =
+             FactorialHR.bulk_create_shifts(
+               %{
+                 shifts: [
+                   %{
+                     employee_id: @big_id,
+                     start_at: "2026-06-01T08:00:00Z",
+                     end_at: "2026-06-01T16:00:00Z",
+                     location_id: 7,
+                     extra_hours: false,
+                     state: "published",
+                     creation_mode: "automatic",
+                     default_shift_id: 3,
+                     template_week_id: @big_id,
+                     author_id: "456",
+                     ignored: "not a documented field"
+                   }
+                 ],
+                 planned_breaks: [%{break_configuration_id: @big_id, shift_id: 9, duration: 30}]
+               },
+               opts
+             )
+  end
+
+  test "bulk create rejects invalid planned breaks" do
+    shift = %{employee_id: "1", start_at: "2026-06-01T08:00:00Z", end_at: "2026-06-01T16:00:00Z"}
+    opts = Keyword.put(@opts, :company_id, "12345")
+
+    assert {:error, %Error{type: :invalid_request, reason: :invalid_planned_breaks}} =
+             FactorialHR.bulk_create_shifts(%{shifts: [shift], planned_breaks: "x"}, opts)
+
+    assert {:error, %Error{type: :invalid_request, reason: :invalid_ids}} =
+             FactorialHR.bulk_create_shifts(
+               %{shifts: [shift], planned_breaks: [%{break_configuration_id: 1.5}]},
+               opts
+             )
+  end
+
+  test "create shift sends only the fields the single-create endpoint takes" do
+    Req.Test.stub(__MODULE__, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      refute Map.has_key?(Jason.decode!(body), "state")
+
+      conn
+      |> Plug.Conn.put_status(201)
+      |> Req.Test.json(%{"id" => "1"})
+    end)
+
+    assert {:ok, %{"id" => "1"}} =
+             FactorialHR.create_shift(
+               %{
+                 employee_id: "1",
+                 start_at: "2026-06-01T08:00:00Z",
+                 end_at: "2026-06-01T16:00:00Z",
+                 state: "published"
+               },
+               Keyword.put(@opts, :company_id, "12345")
+             )
+  end
+
   test "bulk create returns an unexpected response error for unknown success payloads" do
     opts = Keyword.put(@opts, :company_id, "12345")
 
@@ -431,6 +557,7 @@ defmodule FactorialHRTest do
       assert decoded["start_at"] == "2026-06-01T00:00:00Z"
       assert decoded["end_at"] == "2026-06-30T23:59:59Z"
       assert decoded["author_id"] == "456"
+      assert decoded["destroy_backup_shifts"] == true
 
       conn
       |> Plug.Conn.put_status(204)
@@ -442,7 +569,8 @@ defmodule FactorialHRTest do
                [
                  employee_ids: [42, @big_id],
                  start_at: "2026-06-01T00:00:00Z",
-                 end_at: "2026-06-30T23:59:59Z"
+                 end_at: "2026-06-30T23:59:59Z",
+                 destroy_backup_shifts: true
                ],
                opts
              )
