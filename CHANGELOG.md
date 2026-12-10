@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.0 - 2026-12-10
+
+Breaking: Factorial identifiers are strings.
+
+- Defaults to Factorial API version `2026-10-01` (was `2026-04-01`, which
+  Factorial retires on 2027-01-15). Since `2026-07-01` Factorial sends and
+  expects every identifier as a string, and new ones exceed integer ranges.
+- Sends every identifier the client builds as a string: `employee_id`,
+  `company_id`, `location_id` and `work_area_id` in shift bodies; `ids`,
+  `employee_ids` and `author_id` in bulk deletes; `employee_ids[]` and
+  `location_ids[]` shift filters. Integers are still accepted and converted.
+- `bulk_delete_shifts/2` accepts string IDs; it rejects only IDs that are
+  neither strings nor integers, or blank.
+- `create_shift/2` and `bulk_create_shifts/2` return `:invalid_ids` for an ID
+  that is neither a string nor an integer.
+- `list_team_employee_ids/1` returns string IDs.
+- Adds `FactorialHR.ID` (`normalize/1`, `normalize_list/1`, `cast/1`) and
+  `FactorialHR.Config.default_api_version/0`.
+- Removes the internal `FactorialHR.Config.parse_int/1`.
+
 ## 0.2.1 - 2026-06-19
 
 - Rejects selectorless `bulk_delete_shifts/2` requests before calling

@@ -10,7 +10,7 @@ defmodule FactorialHR.Config do
   alias FactorialHR.Error
 
   @default_base_url "https://api.factorialhr.com"
-  @default_api_version "2026-04-01"
+  @default_api_version "2026-10-01"
   @default_timeout 300_000
 
   @type auth_mode :: :api_key | :bearer
@@ -20,8 +20,8 @@ defmodule FactorialHR.Config do
           api_version: String.t(),
           auth_mode: auth_mode(),
           token: String.t(),
-          company_id: integer() | String.t() | nil,
-          author_id: integer() | String.t() | nil,
+          company_id: FactorialHR.ID.t() | integer() | nil,
+          author_id: FactorialHR.ID.t() | integer() | nil,
           req_options: keyword(),
           receive_timeout: pos_integer()
         }
@@ -50,6 +50,8 @@ defmodule FactorialHR.Config do
 
   If no token is supplied, `FACTORIAL_API_KEY`, `FACTORIAL_ACCESS_TOKEN`, and
   `FACTORIAL_API_TOKEN` are checked in that order.
+
+  The default API version is `default_api_version/0`.
   """
   @spec new(keyword() | map() | t()) :: {:ok, t()} | {:error, Error.t()}
   def new(%__MODULE__{} = config), do: validate(config)
@@ -75,19 +77,11 @@ defmodule FactorialHR.Config do
     end
   end
 
-  @doc false
-  @spec parse_int(integer() | String.t() | nil) :: integer() | String.t() | nil
-  def parse_int(value) when is_integer(value), do: value
-  def parse_int(nil), do: nil
-
-  def parse_int(value) when is_binary(value) do
-    case Integer.parse(value) do
-      {integer, ""} -> integer
-      _other -> value
-    end
-  end
-
-  def parse_int(value), do: value
+  @doc """
+  The Factorial API version used when none is configured.
+  """
+  @spec default_api_version() :: String.t()
+  def default_api_version, do: @default_api_version
 
   defp validate(%__MODULE__{} = config) do
     with :ok <- validate_binary(:base_url, config.base_url),

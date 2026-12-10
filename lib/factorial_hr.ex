@@ -11,7 +11,7 @@ defmodule FactorialHR do
 
       opts = [
         api_key: System.fetch_env!("FACTORIAL_API_KEY"),
-        api_version: "2026-04-01"
+        api_version: "2026-10-01"
       ]
 
       {:ok, employees} = FactorialHR.list_employees([only_active: true], opts)
@@ -28,14 +28,24 @@ defmodule FactorialHR do
     * `[:factorial_hr, :request, :exception]`
 
   Request metadata includes the HTTP method, resource path and resolved URL.
+
+  ## Identifiers
+
+  Factorial identifiers are opaque strings (see `FactorialHR.ID`). The client
+  sends every identifier it builds into a request as a string, accepting
+  integers from callers for convenience, and returns response payloads exactly
+  as Factorial sent them.
   """
 
   alias FactorialHR.Config
   alias FactorialHR.Error
+  alias FactorialHR.ID
 
   @employee_filter_batch_size 50
-  @user_agent "factorial_hr/0.2.1"
+  @user_agent "factorial_hr/0.3.0"
   @bulk_delete_selector_keys ~w(ids employee_ids start_at end_at)
+  @bulk_delete_id_list_keys ~w(ids employee_ids)
+  @shift_filter_id_keys ~w(employee_ids[] location_ids[])
   @shift_missing_reasons %{
     employee_id: :employee_id_missing,
     start_at: :start_at_missing,
@@ -124,9 +134,10 @@ defmodule FactorialHR do
   Lists unique employee IDs from the Factorial teams endpoint.
 
   Factorial team payloads can expose `employee_ids` or expanded `employees`.
-  This helper is generic and performs no tenant-specific filtering.
+  This helper is generic and performs no tenant-specific filtering. IDs are
+  returned as strings, sorted as strings.
   """
-  @spec list_team_employee_ids(client_opts()) :: {:ok, list(integer())} | {:error, Error.t()}
+  @spec list_team_employee_ids(client_opts()) :: {:ok, list(ID.t())} | {:error, Error.t()}
   def list_team_employee_ids(opts \\ []) do
     case list_teams([], opts) do
       {:ok, teams} ->
@@ -142,11 +153,12 @@ defmodule FactorialHR do
 
   Recognized convenience params include `:employee_ids`, `:location_ids`,
   `:start_at`, `:end_at`, `:only_published`, `:only_states` and
-  `:split_overnight_shifts`. Other params are passed through unchanged.
+  `:split_overnight_shifts`. Employee and location IDs are sent as strings.
+  Other params are passed through unchanged.
 
       FactorialHR.list_shifts(
         [
-          employee_ids: [123, 456],
+          employee_ids: ["123", "456"],
           start_at: "2026-06-01",
           end_at: "2026-06-30",
           only_states: ["published"]
@@ -201,16 +213,19 @@ defmodule FactorialHR do
   Creates one shift in Factorial shift management.
 
   `company_id` can be passed per shift or configured once in the client opts.
+  `employee_id`, `company_id`, `location_id` and `work_area_id` are sent as
+  strings; an identifier that is neither a string nor an integer is rejected
+  with reason `:invalid_ids`.
 
       FactorialHR.create_shift(
         %{
-          employee_id: 42,
+          employee_id: "42",
           start_at: "2026-06-01T08:00:00Z",
           end_at: "2026-06-01T16:00:00Z",
-          location_id: 7,
-          work_area_id: 8
+          location_id: "7",
+          work_area_id: "8"
         },
-        Keyword.put(opts, :company_id, 123)
+        Keyword.put(opts, :company_id, "123")
       )
   """
   @spec create_shift(map(), client_opts()) :: {:ok, map()} | {:error, Error.t()}
@@ -273,9 +288,11 @@ defmodule FactorialHR do
 
   Pass a list of IDs or a map/keyword list matching Factorial's bulk delete
   filters. `author_id` is read from params first, then from client config.
-  Empty ID lists are rejected before making an API request.
+  `ids`, `employee_ids` and `author_id` are sent as strings. Empty or invalid ID
+  lists are rejected before making an API request.
   """
-  @spec bulk_delete_shifts([integer()] | params(), client_opts()) :: :ok | {:error, Error.t()}
+  @spec bulk_delete_shifts([ID.t() | integer()] | params(), client_opts()) ::
+          :ok | {:error, Error.t()}
   def bulk_delete_shifts(ids_or_params, opts \\ []) do
     with {:ok, config} <- Config.new(opts),
          {:ok, body} <- build_bulk_delete_body(ids_or_params, config) do
@@ -523,7 +540,17 @@ defmodule FactorialHR do
     |> rename_param(:end_at, "end_at")
     |> rename_param(:only_published, "only_published")
     |> rename_param(:split_overnight_shifts, "split_overnight_shifts")
+    |> Enum.map(&stringify_filter_id/1)
   end
+
+  defp stringify_filter_id({key, value} = param) when key in @shift_filter_id_keys do
+    case ID.normalize(value) do
+      id when is_binary(id) -> {key, id}
+      _missing_or_invalid -> param
+    end
+  end
+
+  defp stringify_filter_id(param), do: param
 
   defp normalize_params(nil), do: []
   defp normalize_params(params) when is_list(params), do: params
@@ -588,17 +615,15 @@ defmodule FactorialHR do
   end
 
   defp build_shift_body(params, config) do
-    employee_id = params |> param_value(:employee_id) |> Config.parse_int()
     start_at = param_value(params, :start_at)
     end_at = param_value(params, :end_at)
 
-    company_id =
-      params |> param_value(:company_id) |> value_or(config.company_id) |> Config.parse_int()
-
-    location_id = params |> param_value(:location_id) |> Config.parse_int()
-    work_area_id = params |> param_value(:work_area_id) |> Config.parse_int()
-
-    with :ok <- validate_shift_field(:employee_id, employee_id),
+    with {:ok, employee_id} <- request_id(param_value(params, :employee_id)),
+         {:ok, company_id} <-
+           params |> param_value(:company_id) |> value_or(config.company_id) |> request_id(),
+         {:ok, location_id} <- request_id(param_value(params, :location_id)),
+         {:ok, work_area_id} <- request_id(param_value(params, :work_area_id)),
+         :ok <- validate_shift_field(:employee_id, employee_id),
          :ok <- validate_shift_field(:start_at, start_at),
          :ok <- validate_shift_field(:end_at, end_at),
          :ok <- validate_shift_field(:company_id, company_id) do
@@ -638,9 +663,9 @@ defmodule FactorialHR do
   defp build_bulk_delete_body(params, config) when is_map(params) do
     body = params |> normalize_params() |> Map.new() |> stringify_keys()
 
-    author_id = body |> Map.get("author_id") |> value_or(config.author_id) |> Config.parse_int()
-
-    with :ok <- validate_bulk_delete_ids(body),
+    with {:ok, body} <- normalize_bulk_delete_id_lists(body),
+         {:ok, author_id} <-
+           body |> Map.get("author_id") |> value_or(config.author_id) |> request_id(),
          :ok <- validate_author_id(author_id),
          :ok <- validate_bulk_delete_selector(body) do
       {:ok, Map.put(body, "author_id", author_id)}
@@ -648,28 +673,34 @@ defmodule FactorialHR do
   end
 
   defp build_ids_bulk_delete_body(ids, config) do
-    if Enum.all?(ids, &is_integer/1) do
-      build_bulk_delete_body(%{"ids" => ids}, config)
-    else
-      {:error, Error.new(:invalid_request, reason: :invalid_ids)}
-    end
+    build_bulk_delete_body(%{"ids" => ids}, config)
   end
 
-  defp validate_bulk_delete_ids(body) do
-    ids = Map.get(body, "ids")
+  defp normalize_bulk_delete_id_lists(body) do
+    Enum.reduce_while(@bulk_delete_id_list_keys, {:ok, body}, fn key, {:ok, acc} ->
+      case Map.fetch(acc, key) do
+        :error ->
+          {:cont, {:ok, acc}}
 
-    cond do
-      is_nil(ids) ->
-        :ok
+        {:ok, nil} ->
+          {:cont, {:ok, acc}}
 
-      ids == [] ->
-        {:error, Error.new(:invalid_request, reason: :ids_missing)}
+        {:ok, []} when key == "ids" ->
+          {:halt, {:error, Error.new(:invalid_request, reason: :ids_missing)}}
 
-      is_list(ids) and Enum.all?(ids, &is_integer/1) ->
-        :ok
+        {:ok, ids} ->
+          case ID.normalize_list(ids) do
+            {:ok, normalized} -> {:cont, {:ok, Map.put(acc, key, normalized)}}
+            :error -> {:halt, {:error, Error.new(:invalid_request, reason: :invalid_ids)}}
+          end
+      end
+    end)
+  end
 
-      true ->
-        {:error, Error.new(:invalid_request, reason: :invalid_ids)}
+  defp request_id(value) do
+    case ID.normalize(value) do
+      :error -> {:error, Error.new(:invalid_request, reason: :invalid_ids)}
+      id -> {:ok, id}
     end
   end
 
@@ -731,17 +762,24 @@ defmodule FactorialHR do
     end)
   end
 
-  defp team_employee_ids(%{"employee_ids" => ids}) when is_list(ids), do: ids
+  defp team_employee_ids(%{"employee_ids" => ids}) when is_list(ids),
+    do: Enum.flat_map(ids, &present_id/1)
 
   defp team_employee_ids(%{"employees" => employees}) when is_list(employees) do
     Enum.flat_map(employees, fn
-      %{"id" => id} -> [id]
-      id when is_integer(id) -> [id]
-      _other -> []
+      %{"id" => id} -> present_id(id)
+      id -> present_id(id)
     end)
   end
 
   defp team_employee_ids(_team), do: []
+
+  defp present_id(id) do
+    case ID.normalize(id) do
+      id when is_binary(id) -> [id]
+      _missing_or_invalid -> []
+    end
+  end
 
   defp valid_next_cursor?(current_cursor, next_cursor) do
     is_binary(next_cursor) and next_cursor != "" and next_cursor != current_cursor
