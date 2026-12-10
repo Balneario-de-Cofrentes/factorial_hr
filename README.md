@@ -17,7 +17,7 @@ mappings, staffing rules, private fixtures or customer-specific data.
 ```elixir
 def deps do
   [
-    {:factorial_hr, "~> 0.2.1"}
+    {:factorial_hr, "~> 0.3.0"}
   ]
 end
 ```
@@ -27,7 +27,7 @@ end
 ```elixir
 opts = [
   api_key: System.fetch_env!("FACTORIAL_API_KEY"),
-  api_version: "2026-04-01"
+  api_version: "2026-10-01"
 ]
 
 {:ok, employees} = FactorialHR.list_employees([only_active: true], opts)
@@ -35,7 +35,7 @@ opts = [
 {:ok, shifts} =
   FactorialHR.list_shifts(
     [
-      employee_ids: [123, 456],
+      employee_ids: ["123", "456"],
       start_at: "2026-06-01",
       end_at: "2026-06-30",
       only_states: ["published"]
@@ -50,7 +50,7 @@ Bearer access-token usage:
 opts = [
   auth_mode: :bearer,
   access_token: token,
-  api_version: "2026-04-01"
+  api_version: "2026-10-01"
 ]
 
 FactorialHR.list_locations([], opts)
@@ -69,9 +69,9 @@ Prefer explicit options from your host application configuration:
   api_key: "...",
   auth_mode: :api_key,
   base_url: "https://api.factorialhr.com",
-  api_version: "2026-04-01",
-  company_id: 123,
-  author_id: 456,
+  api_version: "2026-10-01",
+  company_id: "123",
+  author_id: "456",
   req_options: [retry: :transient]
 ]
 ```
@@ -120,20 +120,38 @@ case FactorialHR.list_employees([], opts) do
 end
 ```
 
-`bulk_delete_shifts/2` accepts either a non-empty list of integer shift IDs or
-a map/keyword list with supported Factorial bulk-delete selectors (`ids`,
-`employee_ids`, `start_at`, `end_at`). Empty ID lists, mixed ID types and
+`bulk_create_shifts/2` takes a list of shifts, or
+`%{shifts: shifts, planned_breaks: breaks}` to add planned breaks. Shift bodies
+carry only the fields each endpoint documents for API version `2026-10-01`.
+
+`bulk_delete_shifts/2` accepts either a non-empty list of shift IDs or a
+map/keyword list with supported Factorial bulk-delete selectors (`ids`,
+`employee_ids`, `start_at`, `end_at`). Empty ID lists, invalid IDs and
 selectorless requests are rejected locally before any API request is sent.
+
+## Identifiers
+
+Since API version `2026-07-01` Factorial sends and expects every resource
+identifier as a string, and new identifiers can exceed 64-bit integer ranges.
+Treat them as opaque strings: store them as text, never cast them to integers
+or compare them numerically. The client sends every identifier it puts in a
+request as a string (integers are accepted and converted) and returns response
+payloads unchanged. See `FactorialHR.ID` and Factorial's
+[string migration notice](https://apidoc.factorialhr.com/changelog/string-migration-of-resource-identifiers).
 
 ## API Versioning
 
-Factorial uses date-based API versions. The default version is `2026-04-01`,
+Factorial uses date-based API versions. The default version is `2026-10-01`,
 and callers can override it with `api_version: "YYYY-MM-DD"` or by passing a
 full Factorial API URL in `api_url`.
 
 ```elixir
 FactorialHR.list_employees([], api_key: api_key, api_version: "2026-07-01")
 ```
+
+Versions before `2026-07-01` return integer identifiers; the client passes
+them through as they come, so pin an older version only with code that reads
+integers.
 
 ## Telemetry
 
